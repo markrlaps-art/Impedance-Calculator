@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capacitor Impedance Calculator</title>
+<style>
+  :root { color-scheme: light; font: 16px/1.45 system-ui,sans-serif; color: #19282c; background: #eef3f2; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 720px; margin: auto; padding: clamp(16px, 4vw, 48px); }
+  h1 { font-size: clamp(1.8rem, 5vw, 3rem); letter-spacing: -.045em; line-height: 1.08; margin: 0; }
+  p { color: #465c60; }
+  header { margin-bottom: 24px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  button { font: inherit; font-weight: 600; background: #164c48; color: white; border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer; }
+  :focus-visible { outline: 3px solid #127b70; outline-offset: 2px; }
+  article { padding: clamp(14px, 3vw, 24px); background: white; border-radius: 14px; border: 1px solid #cddbd8; }
+  h2 { margin: 0 0 14px; letter-spacing: -.025em; }
+  h3 { font-size: 1rem; margin: 20px 0 6px; }
+  .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+  label { display: grid; gap: 3px; font-size: .85rem; }
+  input { width: 100%; min-width: 0; font: inherit; font-size: 1rem; border: 1px solid #a9bfba; border-radius: 6px; background: #f7faf9; color: inherit; padding: 6px 8px; }
+  input[aria-invalid="true"] { border-color: #a22628; }
+  dl { margin: 0; }
+  .result { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 6px; border-bottom: 1px solid #e5edeb; font-size: .9rem; }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .flag { background: #fff0ee; color: #8d231e; }
+  small { display: block; }
+  .message { margin: 8px 0 0; font-size: .85rem; }
+  footer { font-size: .88rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Capacitor impedance calculator</h1>
+    <p>Calculate impedance, dissipation factor, ripple current, and temperature rise for a capacitor.</p>
+  </header>
+  <div class="toolbar">
+    <button type="button" id="reset">Restore workbook defaults</button>
+  </div>
+  <div id="calculator"></div>
+  <footer>
+    <p>Voltage conversions assume a sinusoidal AC signal. The flags use the workbookâ€™s limits: peak or peak-to-peak voltage above rated DC voltage, and temperature rise above 20 Â°C.</p>
+    <p>Effective capacitance is shown in pF to match the workbook formula. A dash indicates an undefined result or a value outside the numeric range.</p>
+  </footer>
+</main>
+
+<script>
+'use strict';
+
+const inputFields = [
+  ['cap', 'Capacitance (nF)', true],
+  ['rated', 'Rated DC voltage (V)'],
+  ['freq', 'Frequency (kHz)', true],
+  ['esr', 'ESR (mÎ©)'],
+  ['esl', 'ESL (nH)'],
+  ['ac', 'AC voltage (V RMS)'],
+  ['dc', 'DC bias (V)', false, true],
+  ['rth', 'Thermal resistance (Â°C/W)', true],
+];
+const defaults = {
+  cap: 235, rated: 630, freq: 50, esr: 1, esl: 1,
+  ac: 230, dc: 0, rth: 120, reference: 645,
+};
+
+// Core worksheet formulas. DF and margin are ratios until display.
+function calculate({cap, rated, freq, esr, esl, ac, dc, rth, reference}) {
+  const omega = 2 * Math.PI * (freq * 1000);
+  const resistance = esr / 1000;
+  const capacitance = cap * 1e-9;
+  const inductance = esl * 1e-9;
+  const reactance = omega * inductance - 1 / (omega * capacitance);
+  const impedance = Math.hypot(resistance, reactance);
+  const ratedPeak = rated / 2;
+  const ratedRms = ratedPeak / Math.SQRT2;
+  const peak = dc + ac * Math.SQRT2;
+  const peakToPeak = (peak - dc) * 2;
+  const current = ac / impedance;
+  const power = current ** 2 * resistance;
+  return {
+    ratedPeak, ratedRms, reactance, impedance,
+    effectiveCapacitance: -1e12 / (omega * reactance),
+    resonantFrequency: 1 / (2 * Math.PI * Math.sqrt(inductance * capacitance)) / 1e6,
+    df: resistance / Math.abs(reactance),
+    peak, peakToPeak, current, currentMa: 1000 * ac / impedance,
+    power, ratedPower: 20 / rth, rise: rth * power,
+    ratedCurrent: Math.sqrt(20 / (resistance * rth)),
+    acPeakToPeak: 2 * ac * Math.SQRT2,
+    ratedRmsTimesFour: ratedRms * 4,
+    margin: 1 - ratedRms * 4 / reference,
+  };
+}
+
+const resultFields = [
+  ['impedance', 'Impedance magnitude', 'Î©'],
+  ['reactance', 'Net reactance', 'Î©'],
+  ['effectiveCapacitance', 'Effective capacitance', 'pF'],
+  ['resonantFrequency', 'Series resonant frequency', 'MHz'],
+  ['df', 'Dissipation factor (DF)', '%'],
+  ['ratedPeak', 'Rated peak voltage', 'V'],
+  ['ratedRms', 'Rated RMS voltage', 'V RMS'],
+  ['peak', 'Peak voltage', 'V'],
+  ['peakToPeak', 'Peak-to-peak voltage', 'V'],
+  ['current', 'RMS current', 'A RMS'],
+  ['currentMa', 'RMS current', 'mA RMS'],
+  ['power', 'Power dissipation', 'W'],
+  ['ratedPower', 'Power at 20 Â°C rise', 'W'],
+  ['rise', 'Temperature rise', 'Â°C'],
+  ['ratedCurrent', 'RMS current at 20 Â°C rise', 'A RMS'],
+];
+
+const decimal = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const significant = new Intl.NumberFormat('en-US', {minimumSignificantDigits: 3, maximumSignificantDigits: 3});
+function format(value, unit) {
+  const scaled = unit === '%' ? value * 100 : value;
+  if (!Number.isFinite(scaled)) return 'â€”';
+  const magnitude = Math.abs(scaled);
+  let number;
+  if (magnitude > 0 && magnitude < 0.0001) {
+    number = scaled.toExponential(2);
+  } else if (magnitude > 0 && magnitude < 1) {
+    number = significant.format(scaled);
+  } else {
+    number = decimal.format(scaled === 0 ? 0 : scaled);
+  }
+  return number + (unit === '%' ? '%' : ' ' + unit);
+}
+
+function warningFor(key, value, rated) {
+  if (!Number.isFinite(value)) return '';
+  if ((key === 'peak' || key === 'peakToPeak') && value > rated) {
+    return 'Above rated DC voltage';
+  }
+  if (key === 'rise' && value > 20) return 'Above 20 Â°C rise';
+  return '';
+}
+
+function buildCalculator(initial) {
+  const card = document.createElement('article');
+  const fields = [...inputFields, ['reference', 'Comparison voltage (V)', true]];
+  const rows = [
+    ...resultFields,
+    ['acPeakToPeak', 'AC peak-to-peak (worksheet helper)', 'V'],
+    ['ratedRmsTimesFour', 'Rated RMS voltage Ã— 4', 'V'],
+    ['margin', 'Worksheet voltage margin', '%'],
+  ];
+  card.innerHTML = `
+    <h2 id="inputs-heading">Capacitor inputs</h2>
+    <div class="fields">${fields.map(([key, title, positive, signed]) => `
+      <label>${title}
+        <input type="number" step="any" inputmode="decimal" required ${signed ? '' : 'min="0"'}
+          name="${key}" data-positive="${Boolean(positive)}" value="${initial[key]}">
+      </label>`).join('')}</div>
+    <p class="message" role="status" hidden></p>
+    <h3>Results</h3>
+    <dl>${rows.map(([key, title]) => `
+      <div class="result"><dt>${title}</dt><dd data-result="${key}"></dd></div>`).join('')}</dl>`;
+  card.setAttribute('aria-labelledby', 'inputs-heading');
+  const inputs = [...card.querySelectorAll('input')];
+  const outputs = [...card.querySelectorAll('dd')];
+  const message = card.querySelector('.message');
+
+  function update() {
+    const values = {};
+    let invalid = false;
+    for (const input of inputs) {
+      const value = input.valueAsNumber;
+      const valid = input.validity.valid && Number.isFinite(value)
+        && (input.dataset.positive !== 'true' || value > 0);
+      input.setAttribute('aria-invalid', String(!valid));
+      invalid ||= !valid;
+      values[input.name] = value;
+    }
+    message.hidden = !invalid;
+    message.textContent = invalid ? 'Enter valid values. Capacitance, frequency, thermal resistance, and any comparison voltage must be greater than zero.' : '';
+    const results = invalid ? {} : calculate(values);
+    rows.forEach(([key, , unit], position) => {
+      const output = outputs[position];
+      const value = results[key];
+      const warning = warningFor(key, value, values.rated);
+      output.textContent = format(value, unit);
+      output.parentElement.classList.toggle('flag', Boolean(warning));
+      if (warning) {
+        const note = document.createElement('small');
+        note.textContent = warning;
+        output.append(note);
+      }
+    });
+  }
+
+  card.addEventListener('input', update);
+  update();
+  return card;
+}
+
+function restoreDefaults() {
+  document.getElementById('calculator').replaceChildren(buildCalculator(defaults));
+}
+
+document.getElementById('reset').addEventListener('click', restoreDefaults);
+restoreDefaults();
+</script>
+</body>
+</html>
